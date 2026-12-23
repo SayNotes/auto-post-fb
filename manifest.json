@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "FB Group AutoPost — 1-Klik Multi Grup",
+  "short_name": "FB AutoPost",
+  "version": "1.0.0",
+  "description": "Post otomatis ke banyak grup Facebook sekaligus dengan 1 klik. Mendukung teks, multi-gambar, variasi Spintax, scan grup otomatis, dan jeda aman.",
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "tabs",
+    "scripting",
+    "sidePanel",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://www.facebook.com/*",
+    "https://web.facebook.com/*",
+    "https://m.facebook.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Buka FB Group AutoPost",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
