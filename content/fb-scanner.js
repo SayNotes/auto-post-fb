@@ -14,8 +14,7 @@
     'your_groups',
   ]);
 
-  function collectCurrentGroups() {
-    const map = new Map();
+  function collectCurrentGroups(map = new Map()) {
     const anchors = Array.from(document.querySelectorAll('a[href*="/groups/"]'));
 
     for (const a of anchors) {
@@ -76,17 +75,20 @@
     }
 
     // Scroll progressively to trigger lazy-loading of joined groups
+    // and keep every round's result in case Facebook removes off-screen rows.
+    const found = new Map();
     let lastCount = 0;
     let stagnantRounds = 0;
+    const deadline = Date.now() + 120000;
 
-    for (let i = 0; i < 8; i++) {
-      const currentMap = collectCurrentGroups();
-      if (currentMap.size === lastCount) {
+    while (Date.now() < deadline) {
+      collectCurrentGroups(found);
+      if (found.size === lastCount) {
         stagnantRounds++;
-        if (stagnantRounds >= 2) break;
+        if (stagnantRounds >= 4) break;
       } else {
         stagnantRounds = 0;
-        lastCount = currentMap.size;
+        lastCount = found.size;
       }
 
       window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
@@ -95,7 +97,7 @@
 
     window.scrollTo({ top: 0, behavior: 'instant' });
 
-    const finalGroups = Array.from(collectCurrentGroups().values());
+    const finalGroups = Array.from(collectCurrentGroups(found).values());
     if (finalGroups.length === 0) {
       return {
         ok: false,

@@ -35,14 +35,23 @@ import {
   formatFinishClock,
 } from './lib/eta.js';
 
-const DEFAULT_SETTINGS = {
-  minDelaySec: 20,
-  maxDelaySec: 45,
-  dryRun: false,
-  dedicatedWindow: true,
-  autoCloseTab: false,
-  pauseOnError: false,
-};
+import {
+  DEFAULT_SETTINGS,
+  GROUP_COOLDOWN_DAYS,
+  countPostsToday,
+  findRecentlyPostedGroups,
+  getEffectiveDelays,
+  migrateSettings,
+  normalizeDailyLimit,
+} from './lib/safety.js';
+import {
+  buildPresetChain,
+  buildRetryPresets,
+  countRepeatedGroups,
+  findCampaignByDraft,
+  getFollowingCampaigns,
+  moveCampaignEarlier,
+} from './lib/preset-chain.js';
 
 let state = {
   groups: [],
@@ -54,6 +63,8 @@ let state = {
   settings: { ...DEFAULT_SETTINGS },
   job: null,
   logs: [],
+  postHistory: [],
+  presetChain: { enabled: false, excludedIds: [] },
   searchQuery: '',
 };
 
@@ -93,6 +104,13 @@ function connectKeepalive() {
 }
 connectKeepalive();
 
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.postHistory) {
+    state.postHistory = changes.postHistory.newValue || [];
+    renderDailySummary();
+  }
+});
+
 // DOM Helpers
 const $ = (id) => document.getElementById(id);
 
@@ -122,10 +140,11 @@ function formatBytes(bytes) {
 
 function formatClock(ts) {
   const d = new Date(ts);
-  return d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
 }
 
 function switchTab(tabName) {
+  document.querySelector('.app').dataset.tab = tabName;
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     const active = btn.dataset.tab === tabName;
     btn.classList.toggle('active', active);
@@ -151,6 +170,9 @@ async function init() {
     'settings',
     'job',
     'logs',
+    'postHistory',
+    'presetChain',
+    'activeCampaignId',
   ]);
 
   state.groups = stored.groups || [];
@@ -164,7 +186,14 @@ async function init() {
     await chrome.storage.local.set({ campaigns: state.campaigns });
   }
 
-  state.settings = { ...DEFAULT_SETTINGS, ...(stored.settings || {}) };
+  state.settings = migrateSettings(stored.settings);
+  state.postHistory = stored.postHistory || [];
+  state.presetChain = { ...state.presetChain, ...(stored.presetChain || {}) };
+  // The draft survives closing the panel, so remember which preset it belongs to
+  state.activeCampaignId =
+    stored.activeCampaignId ??
+    findCampaignByDraft(state.campaigns, stored.draftText, stored.draftFirstComment)?.id ??
+    '';
   state.job = stored.job || null;
   state.logs = stored.logs || [];
   state.images = await getAllImages();
@@ -315,10 +344,15 @@ function bindEvents() {
     updateLaunchButton();
   });
 
+  // Preset chain
+  $('enablePresetChain').addEventListener('change', () => {
+    state.presetChain.enabled = $('enablePresetChain').checked;
+    savePresetChain();
+  });
+
   // Quick dry-run toggle sync
   $('quickDryRun').addEventListener('change', () => {
     state.settings.dryRun = $('quickDryRun').checked;
-    $('settingDryRun').checked = state.settings.dryRun;
     saveSettings();
     updateLaunchButton();
   });
@@ -373,13 +407,13 @@ function bindEvents() {
       state.settings.maxDelaySec = Number(btn.dataset.max);
       syncSettingsInputs();
       saveSettings();
-      showToast(`Jeda diatur ke ${state.settings.minDelaySec}–${state.settings.maxDelaySec} detik.`, 'success');
+      showToast(`Jeda diatur ke ${formatDelayRange()}.`, 'success');
     });
   });
 
   ['minDelayInput', 'maxDelayInput'].forEach((id) => {
     $(id).addEventListener('change', () => {
-      let minVal = Math.max(5, Number($('minDelayInput').value) || 20);
+      let minVal = Math.max(5, Number($('minDelayInput').value) || DEFAULT_SETTINGS.minDelaySec);
       let maxVal = Math.max(minVal, Number($('maxDelayInput').value) || minVal);
       state.settings.minDelaySec = minVal;
       state.settings.maxDelaySec = maxVal;
@@ -388,16 +422,24 @@ function bindEvents() {
     });
   });
 
-  $('settingDedicatedWindow').addEventListener('change', () => {
-    state.settings.dedicatedWindow = $('settingDedicatedWindow').checked;
+  // The limit is optional: 0 in settings means it is switched off
+  $('enableDailyLimit').addEventListener('change', () => {
+    state.settings.dailyLimit = $('enableDailyLimit').checked
+      ? normalizeDailyLimit($('dailyLimitInput').value) || DEFAULT_SETTINGS.dailyLimit
+      : 0;
+    syncSettingsInputs();
     saveSettings();
   });
 
-  $('settingDryRun').addEventListener('change', () => {
-    state.settings.dryRun = $('settingDryRun').checked;
-    $('quickDryRun').checked = state.settings.dryRun;
+  $('dailyLimitInput').addEventListener('change', () => {
+    state.settings.dailyLimit = normalizeDailyLimit($('dailyLimitInput').value);
+    syncSettingsInputs();
     saveSettings();
-    updateLaunchButton();
+  });
+
+  $('settingDedicatedWindow').addEventListener('change', () => {
+    state.settings.dedicatedWindow = $('settingDedicatedWindow').checked;
+    saveSettings();
   });
 
   $('settingPauseOnError').addEventListener('change', () => {
@@ -419,6 +461,7 @@ function bindEvents() {
   $('btnBannerPause').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'PAUSE_JOB' }));
   $('btnBannerResume').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'RESUME_JOB' }));
   $('btnBannerSkip').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'SKIP_CURRENT' }));
+  $('btnBannerSkipPreset').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'SKIP_PRESET' }));
   $('btnBannerStop').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'STOP_JOB' }));
   $('btnRetryFailed').addEventListener('click', handleRetryFailed);
   $('btnClearLogs').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'CLEAR_LOGS' }));
@@ -455,8 +498,7 @@ function renderSpintaxInfo() {
 
   $('previewList').innerHTML = previews
     .map(
-      (sample, idx) =>
-        `<div class="preview-item"><span class="preview-item-label">Variasi #${idx + 1}</span>${escapeHtml(sample)}</div>`
+      (sample) => `<div class="preview-item">${escapeHtml(sample)}</div>`
     )
     .join('');
 }
@@ -483,7 +525,7 @@ function renderCommentSpintaxInfo() {
 // ==========================================
 function renderCampaigns() {
   const select = $('campaignSelect');
-  select.innerHTML = '<option value="">-- Pilih preset kampanye --</option>';
+  select.innerHTML = '<option value="">Pilih preset...</option>';
 
   for (const camp of state.campaigns) {
     const opt = document.createElement('option');
@@ -500,6 +542,108 @@ function renderCampaigns() {
   }
 
   $('btnUpdateCampaign').classList.toggle('hidden', !select.value);
+  $('btnDeleteCampaign').classList.toggle('hidden', !select.value);
+  renderPresetChain();
+}
+
+function setActiveCampaign(campaignId) {
+  state.activeCampaignId = campaignId;
+  chrome.storage.local.set({ activeCampaignId: campaignId });
+}
+
+function savePresetChain() {
+  chrome.storage.local.set({ presetChain: state.presetChain });
+  renderPresetChain();
+  updateLaunchButton();
+}
+
+function renderPresetChain() {
+  const { enabled, excludedIds } = state.presetChain;
+  $('enablePresetChain').checked = enabled;
+  const list = $('presetChainList');
+  list.classList.toggle('hidden', !enabled);
+  list.textContent = '';
+  if (!enabled) return;
+
+  const following = getFollowingCampaigns(state.campaigns, state.activeCampaignId);
+  if (following.length === 0) {
+    list.innerHTML = '<div class="empty-state">Belum ada preset lain. Simpan dulu lewat "+ Simpan baru".</div>';
+    return;
+  }
+
+  const { presets, skipped } = getPlannedChain();
+  following.forEach((camp, idx) => {
+    const planned = presets.findIndex((p) => p.campaignId === camp.id);
+    const reason = skipped.find((s) => s.campaignId === camp.id)?.reason;
+
+    const row = document.createElement('div');
+    row.className = 'chain-item';
+    const label = document.createElement('label');
+    label.className = 'chain-label';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'group-checkbox';
+    box.checked = !excludedIds.includes(camp.id);
+    box.addEventListener('change', () => {
+      const excluded = new Set(state.presetChain.excludedIds);
+      if (box.checked) excluded.delete(camp.id);
+      else excluded.add(camp.id);
+      state.presetChain.excludedIds = [...excluded];
+      savePresetChain();
+    });
+    const name = document.createElement('span');
+    name.className = 'truncate';
+    name.textContent = planned > 0 ? `${planned + 1}. ${camp.name}` : camp.name;
+    label.append(box, name);
+
+    const info = document.createElement('span');
+    info.className = reason ? 'chain-info text-amber' : 'chain-info';
+    info.textContent = reason
+      ? reason
+      : planned > 0
+      ? `${presets[planned].groupIds.length} grup`
+      : '';
+
+    const up = document.createElement('button');
+    up.type = 'button';
+    up.className = 'icon-btn chain-up';
+    up.textContent = '↑';
+    up.title = 'Jalankan lebih awal';
+    up.setAttribute('aria-label', `Jalankan ${camp.name} lebih awal`);
+    up.disabled = idx === 0;
+    up.addEventListener('click', async () => {
+      state.campaigns = moveCampaignEarlier(state.campaigns, state.activeCampaignId, camp.id);
+      await chrome.storage.local.set({ campaigns: state.campaigns });
+      renderCampaigns();
+    });
+
+    row.append(label, info, up);
+    list.appendChild(row);
+  });
+}
+
+/** What is in the composer now, followed by the enabled next presets. */
+function getPlannedChain() {
+  const active = state.campaigns.find((c) => c.id === state.activeCampaignId);
+  const comment = $('enableFirstComment').checked ? $('firstCommentText').value : '';
+  return buildPresetChain({
+    current: {
+      name: active?.name || 'Draf di tab Tulis',
+      templateText: $('postText').value,
+      firstCommentText: comment.trim() ? comment : '',
+      groupIds: state.groups.filter((g) => g.selected).map((g) => g.id),
+    },
+    campaigns: state.campaigns,
+    activeCampaignId: state.activeCampaignId,
+    enabled: state.presetChain.enabled,
+    excludedIds: state.presetChain.excludedIds,
+    groups: state.groups,
+    profiles: state.groupProfiles,
+  });
+}
+
+function countPlannedPosts(presets) {
+  return presets.reduce((sum, p) => sum + p.groupIds.length, 0);
 }
 
 function openSaveCampaignForm() {
@@ -539,8 +683,8 @@ async function handleConfirmSaveCampaign() {
   }
 
   await saveCampaignImages(res.campaign.id, state.images);
-  state.campaigns.unshift(res.campaign);
-  state.activeCampaignId = res.campaign.id;
+  state.campaigns.push(res.campaign); // keeps presets in the order they were made
+  setActiveCampaign(res.campaign.id);
   await chrome.storage.local.set({ campaigns: state.campaigns });
 
   renderCampaigns();
@@ -553,15 +697,16 @@ async function handleConfirmSaveCampaign() {
 
 async function handleSelectCampaign(campaignId) {
   if (!campaignId) {
-    state.activeCampaignId = '';
+    setActiveCampaign('');
     renderCampaigns();
+    updateLaunchButton();
     return;
   }
 
   const campaign = state.campaigns.find((c) => c.id === campaignId);
   if (!campaign) return;
 
-  state.activeCampaignId = campaign.id;
+  setActiveCampaign(campaign.id);
 
   // 1. Restore caption & first comment
   $('postText').value = campaign.text || '';
@@ -643,9 +788,10 @@ async function handleDeleteCampaign() {
   }
 
   const target = state.campaigns.find((c) => c.id === campaignId);
+  if (!confirm(`Hapus kampanye "${target?.name || ''}" beserta fotonya?`)) return;
   state.campaigns = state.campaigns.filter((c) => c.id !== campaignId);
   if (state.activeCampaignId === campaignId) {
-    state.activeCampaignId = '';
+    setActiveCampaign('');
   }
 
   await deleteCampaignImages(campaignId);
@@ -748,8 +894,8 @@ function renderGroupProfiles() {
   const matchingId = findMatchingProfileId(state.groupProfiles, state.groups);
   const currentGroupTabVal = state.activeProfileId || matchingId;
 
-  groupSel.innerHTML = '<option value="">-- Pilih profil grup --</option>';
-  composeSel.innerHTML = '<option value="">Pilihan manual</option>';
+  groupSel.innerHTML = '<option value="">Pilih profil...</option>';
+  composeSel.innerHTML = '<option value="">Sesuai centang di tab Grup</option>';
 
   for (const profile of state.groupProfiles) {
     const count = countValidGroupsInProfile(profile, state.groups);
@@ -778,8 +924,9 @@ function renderGroupProfiles() {
     composeSel.value = '';
   }
 
-  // Show Update button whenever a profile is selected in the Groups tab dropdown
+  // Show Update and Delete buttons whenever a profile is selected in the Groups tab dropdown
   $('btnUpdateProfile').classList.toggle('hidden', !groupSel.value);
+  $('btnDeleteProfile').classList.toggle('hidden', !groupSel.value);
 }
 
 async function handleSelectGroupProfile(profileId) {
@@ -868,6 +1015,7 @@ async function handleDeleteGroupProfile() {
   }
 
   const target = state.groupProfiles.find((p) => p.id === profileId);
+  if (!confirm(`Hapus profil grup "${target?.name || ''}"?`)) return;
   state.groupProfiles = state.groupProfiles.filter((p) => p.id !== profileId);
   if (state.activeProfileId === profileId) {
     state.activeProfileId = '';
@@ -928,20 +1076,17 @@ function renderGroups() {
   $('groupSelectionInfo').textContent = `${selectedCount} / ${state.groups.length} dipilih`;
 
   const list = $('groupList');
+  $('groupTools').classList.toggle('hidden', state.groups.length === 0);
   const filtered = getFilteredGroups();
 
   if (state.groups.length === 0) {
-    list.innerHTML = `
-      <div class="card empty-state">
-        Belum ada grup Facebook di daftar.<br/>
-        Klik <strong>"Scan Grup FB Saya"</strong> untuk mengambil otomatis grup Anda, atau <strong>"+ Tambah / Import"</strong> untuk menempel link grup.
-      </div>
-    `;
+    list.innerHTML =
+      '<p class="empty-state">Belum ada grup. Klik "Scan Grup Saya" untuk mengambil daftar grup Anda, atau tambahkan link grup secara manual.</p>';
     return;
   }
 
   if (filtered.length === 0) {
-    list.innerHTML = `<div class="card empty-state">Tidak ada grup yang cocok dengan pencarian "${escapeHtml(state.searchQuery)}".</div>`;
+    list.innerHTML = `<div class="empty-state">Tidak ada grup yang cocok dengan pencarian "${escapeHtml(state.searchQuery)}".</div>`;
     return;
   }
 
@@ -953,17 +1098,17 @@ function renderGroups() {
         <div class="group-info">
           <div class="group-name">${escapeHtml(g.name)}</div>
           <div class="group-meta">
-            <a class="group-url" href="${escapeHtml(g.url)}" target="_blank" rel="noopener">${escapeHtml(g.slug)}</a>
+            <a class="group-url truncate" href="${escapeHtml(g.url)}" target="_blank" rel="noopener">${escapeHtml(g.slug)}</a>
             ${renderStatusBadge(g)}
           </div>
         </div>
         <div class="group-actions">
           ${
             g.lastStatus
-              ? `<button class="btn-check" type="button" data-check-group="${g.id}" title="${g.lastPostUrl ? 'Buka postingan di Facebook' : 'Buka grup dan verifikasi postingan'}">Cek</button>`
+              ? `<button class="btn-link" type="button" data-check-group="${g.id}" title="${g.lastPostUrl ? 'Buka postingan di Facebook' : 'Buka grup dan verifikasi postingan'}">Cek</button>`
               : ''
           }
-          <button class="icon-btn" type="button" data-delete-group="${g.id}" title="Hapus grup" aria-label="Hapus grup">
+          <button class="icon-btn is-danger" type="button" data-delete-group="${g.id}" title="Hapus grup" aria-label="Hapus grup">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
@@ -1023,7 +1168,7 @@ async function handleScanGroups() {
       state.groups = res.groups || state.groups;
       renderGroups();
       updateLaunchButton();
-      showToast(`Ditemukan ${res.totalFound} grup (${res.addedCount} grup baru ditambahkan).`, 'success');
+      showToast(`Ditemukan ${res.totalFound} grup (${res.addedCount} grup baru). Centang grup yang ingin diposting.`, 'success');
     } else {
       showToast(res?.message || 'Gagal memindai grup Facebook.', res?.requiresLogin ? 'warn' : 'error');
     }
@@ -1189,17 +1334,43 @@ function syncSettingsInputs() {
   $('minDelayInput').value = state.settings.minDelaySec;
   $('maxDelayInput').value = state.settings.maxDelaySec;
   $('settingDedicatedWindow').checked = state.settings.dedicatedWindow !== false;
-  $('settingDryRun').checked = Boolean(state.settings.dryRun);
   $('quickDryRun').checked = Boolean(state.settings.dryRun);
   $('settingPauseOnError').checked = Boolean(state.settings.pauseOnError);
   $('settingAutoCloseTab').checked = Boolean(state.settings.autoCloseTab);
-  $('delaySummary').textContent = `${state.settings.minDelaySec}–${state.settings.maxDelaySec} detik`;
+  const hasDailyLimit = state.settings.dailyLimit > 0;
+  $('enableDailyLimit').checked = hasDailyLimit;
+  $('dailyLimitRow').classList.toggle('hidden', !hasDailyLimit);
+  // Keep the last number in the field so switching back on restores it
+  if (hasDailyLimit) $('dailyLimitInput').value = state.settings.dailyLimit;
+  $('delaySummary').textContent = formatDelayRange();
+  document.querySelectorAll('.preset-btn').forEach((btn) => {
+    const active =
+      Number(btn.dataset.min) === state.settings.minDelaySec &&
+      Number(btn.dataset.max) === state.settings.maxDelaySec;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  renderDailySummary();
   renderPreLaunchEta();
+}
+
+function formatDelayRange() {
+  const { minDelaySec, maxDelaySec } = getEffectiveDelays(state.settings);
+  const isWholeMinutes = [minDelaySec, maxDelaySec].every((s) => s >= 60 && s < 3600 && s % 60 === 0);
+  return isWholeMinutes
+    ? `${minDelaySec / 60}–${maxDelaySec / 60} mnt`
+    : `${formatDurationId(minDelaySec)} – ${formatDurationId(maxDelaySec)}`;
+}
+
+function renderDailySummary() {
+  const { dailyLimit } = state.settings;
+  const count = countPostsToday(state.postHistory);
+  $('dailySummary').textContent = dailyLimit > 0 ? `${count} / ${dailyLimit}` : `${count} postingan`;
 }
 
 async function saveSettings() {
   await chrome.storage.local.set({ settings: state.settings });
-  $('delaySummary').textContent = `${state.settings.minDelaySec}–${state.settings.maxDelaySec} detik`;
+  $('delaySummary').textContent = formatDelayRange();
   renderPreLaunchEta();
 }
 
@@ -1264,6 +1435,7 @@ async function handleImportFullBackup(e) {
     }
 
     const { data, summary } = res;
+    data.settings = migrateSettings(data.settings);
     const hasExisting =
       state.groups.length > 0 ||
       state.campaigns.length > 0 ||
@@ -1300,7 +1472,9 @@ async function handleImportFullBackup(e) {
     state.groupProfiles = data.groupProfiles;
     state.activeProfileId = findMatchingProfileId(state.groupProfiles, state.groups);
     state.campaigns = data.campaigns;
-    state.activeCampaignId = '';
+    setActiveCampaign(
+      findCampaignByDraft(data.campaigns, data.draftText, data.draftFirstComment)?.id || ''
+    );
     state.images = await getAllImages();
 
     $('postText').value = data.draftText;
@@ -1339,6 +1513,7 @@ function renderPreLaunchEta() {
   if (!el) return;
 
   const selectedCount = state.groups.filter((g) => g.selected).length;
+  const plannedCount = countPlannedPosts(getPlannedChain().presets);
   if (selectedCount === 0) {
     el.textContent = '—';
     return;
@@ -1349,9 +1524,8 @@ function renderPreLaunchEta() {
   );
 
   const est = estimatePreLaunch({
-    groupCount: selectedCount,
-    minDelaySec: state.settings.minDelaySec,
-    maxDelaySec: state.settings.maxDelaySec,
+    groupCount: plannedCount,
+    ...getEffectiveDelays(state.settings),
     imageCount: state.images.length,
     hasFirstComment,
     dryRun: Boolean(state.settings.dryRun),
@@ -1359,7 +1533,7 @@ function renderPreLaunchEta() {
 
   const durText = formatDurationId(est.avgSec);
   const clockText = formatFinishClock(est.estimatedFinishAt);
-  el.textContent = `~${durText} / selesai ~${clockText}`;
+  el.textContent = `${durText}, selesai sekitar ${clockText}`;
 }
 
 function updateLaunchButton() {
@@ -1382,11 +1556,48 @@ function updateLaunchButton() {
     !$('enableFirstComment').checked || validateSpintax($('firstCommentText').value).valid;
   btn.disabled = selectedCount === 0 || !hasContent || !spintaxValid || !commentValid;
 
-  if (state.settings.dryRun) {
-    label.textContent = `Uji Coba ke ${selectedCount} Grup (1 Klik)`;
-  } else {
-    label.textContent = `Posting ke ${selectedCount} Grup (1 Klik)`;
+  renderPresetChain();
+
+  // A disabled button says what is still missing
+  if (!hasContent) label.textContent = 'Isi teks atau foto dulu';
+  else if (!spintaxValid || !commentValid) label.textContent = 'Perbaiki tanda { } dulu';
+  else if (selectedCount === 0) label.textContent = 'Pilih grup dulu';
+  if (btn.disabled) return;
+
+  const verb = state.settings.dryRun ? 'Uji Coba' : 'Posting';
+  const { presets } = getPlannedChain();
+  label.textContent =
+    presets.length > 1
+      ? `${verb} ${presets.length} Preset (${countPlannedPosts(presets)} postingan)`
+      : `${verb} ke ${selectedCount} Grup`;
+}
+
+/** Show exactly what will be sent. Dry runs submit nothing, so they skip this. */
+function confirmLaunch(presets, skipped = []) {
+  if (state.settings.dryRun) return true;
+
+  const total = countPlannedPosts(presets);
+  const lines = [`Kirim ${total} postingan ke Facebook?`, ''];
+  presets.forEach((p, i) => {
+    lines.push(`${i + 1}. ${p.name || 'Postingan'} — ${p.groupIds.length} grup`);
+  });
+  for (const s of skipped) lines.push(`- "${s.name}" dilewati: ${s.reason}`);
+
+  const { dailyLimit } = state.settings;
+  const remaining = Math.max(0, dailyLimit - countPostsToday(state.postHistory));
+  if (dailyLimit > 0 && total > remaining) {
+    lines.push('', `Sisa batas harian ${remaining} postingan. Setelah itu antrean dijeda.`);
   }
+  const targetIds = new Set(presets.flatMap((p) => p.groupIds));
+  const recent = findRecentlyPostedGroups(state.groups.filter((g) => targetIds.has(g.id)));
+  if (recent.length > 0) {
+    lines.push('', `${recent.length} grup sudah diposting dalam ${GROUP_COOLDOWN_DAYS} hari terakhir.`);
+  }
+  const repeated = countRepeatedGroups(presets);
+  if (repeated > 0) {
+    lines.push('', `${repeated} grup akan menerima lebih dari 1 postingan dari antrean ini.`);
+  }
+  return confirm(lines.join('\n'));
 }
 
 async function handleLaunchPost() {
@@ -1425,11 +1636,12 @@ async function handleLaunchPost() {
     draftEnableFirstComment: firstCommentEnabled,
   });
 
+  const { presets, skipped } = getPlannedChain();
+  if (!confirmLaunch(presets, skipped)) return;
+
   const res = await chrome.runtime.sendMessage({
     type: 'START_JOB',
-    groupIds: selectedIds,
-    templateText: text,
-    firstCommentText: firstCommentText.trim() ? firstCommentText : '',
+    presets,
     settings: state.settings,
   });
 
@@ -1444,17 +1656,12 @@ async function handleLaunchPost() {
 }
 
 async function handleRetryFailed() {
-  const failedIds = (state.job?.queue || [])
-    .filter((item) => item.status === 'failed')
-    .map((item) => item.id);
-
-  if (failedIds.length === 0) return;
+  const presets = buildRetryPresets(state.job);
+  if (presets.length === 0 || !confirmLaunch(presets)) return;
 
   const res = await chrome.runtime.sendMessage({
     type: 'START_JOB',
-    groupIds: failedIds,
-    templateText: state.job.templateText || $('postText').value,
-    firstCommentText: state.job.firstCommentText || '',
+    presets,
     settings: state.settings,
   });
 
@@ -1462,7 +1669,9 @@ async function handleRetryFailed() {
     state.job = res.job;
     renderJobUI();
     updateLaunchButton();
-    showToast(`Mengulangi posting untuk ${failedIds.length} grup gagal.`, 'info');
+    showToast(`Mengulangi posting untuk ${countPlannedPosts(presets)} grup gagal.`, 'info');
+  } else {
+    showToast(res?.message || 'Gagal mengulangi posting.', 'error');
   }
 }
 
@@ -1541,13 +1750,20 @@ function renderJobUI() {
   $('statWarn').textContent = String(warnCount);
   $('statErr').textContent = String(failedCount);
 
+  const presetCount = job.presets?.length || 0;
+  const currentPreset = job.queue[job.currentIndex]?.presetIndex || 0;
+  const presetPrefix = presetCount > 1 ? `Preset ${currentPreset + 1}/${presetCount} · ` : '';
+  $('btnBannerSkipPreset').classList.toggle('hidden', !active || currentPreset + 1 >= presetCount);
+
+  $('bannerEtaFinish').classList.toggle('hidden', job.status === 'paused');
+
   const updateLiveEtaUI = () => {
     const now = Date.now();
     const eta = estimateLiveJobEta(job, now);
 
     if (job.status === 'waiting_delay') {
       const rem = Math.max(0, Math.ceil(((job.nextRunAt || 0) - now) / 1000));
-      $('bannerText').textContent = `Jeda aman: lanjut dalam ${rem} detik...`;
+      $('bannerText').textContent = `${presetPrefix}Lanjut dalam ${formatDurationId(rem)}`;
     }
 
     if (job.status === 'running' || job.status === 'waiting_delay') {
@@ -1559,7 +1775,6 @@ function renderJobUI() {
       $('statEtaVal').textContent = clockText;
     } else if (job.status === 'paused') {
       $('bannerEtaRemaining').textContent = `~${formatDurationId(eta.remainingSec)}`;
-      $('bannerEtaClock').textContent = 'Dijeda';
       $('statEtaLabel').textContent = 'Sisa';
       $('statEtaVal').textContent = `~${formatDurationId(eta.remainingSec)}`;
     } else {
@@ -1577,7 +1792,7 @@ function renderJobUI() {
     $('bannerPulse').className = 'pulse-dot';
     $('bannerProgress').classList.add('is-active');
     const curr = job.queue[job.currentIndex];
-    $('bannerText').textContent = curr ? `Memposting: ${curr.name}` : 'Memproses...';
+    $('bannerText').textContent = curr ? `${presetPrefix}Memposting: ${curr.name}` : 'Memproses...';
     $('btnBannerPause').classList.remove('hidden');
     $('btnBannerResume').classList.add('hidden');
     $('bannerPauseReason').classList.add('hidden');
@@ -1620,14 +1835,13 @@ function renderJobUI() {
     updateLiveEtaUI();
   }
 
-  $('bannerPct').textContent = `${pct}%`;
   $('bannerCounter').textContent = `${doneCount}/${total}`;
   $('bannerProgress').style.width = `${pct}%`;
 
   // Render queue items
   const statusMap = {
     pending: { label: 'Menunggu', cls: 'badge-neutral' },
-    posting: { label: 'Memposting...', cls: 'badge-warn' },
+    posting: { label: 'Memposting...', cls: 'badge-ok' },
     posted: { label: 'Terkirim', cls: 'badge-ok' },
     pending_approval: { label: 'Menunggu Admin', cls: 'badge-warn' },
     unconfirmed: { label: 'Perlu Dicek', cls: 'badge-warn' },
@@ -1636,6 +1850,7 @@ function renderJobUI() {
     skipped: { label: 'Dilewati', cls: 'badge-neutral' },
   };
 
+  const isMultiPreset = presetCount > 1;
   $('queueList').innerHTML = job.queue
     .map((item, idx) => {
       const st = statusMap[item.status] || statusMap.pending;
@@ -1645,20 +1860,29 @@ function renderJobUI() {
       const checkTitle = item.postUrl
         ? 'Buka postingan langsung di Facebook'
         : 'Buka grup & cek apakah postingan sudah terbit';
+      const presetIndex = item.presetIndex || 0;
+      const startsPreset =
+        isMultiPreset && (idx === 0 || (job.queue[idx - 1].presetIndex || 0) !== presetIndex);
+      // "Menunggu antrean" only repeats the badge
+      const showMessage = item.message && item.message !== 'Menunggu antrean';
       return `
+        ${
+          startsPreset
+            ? `<div class="queue-heading truncate">Preset ${presetIndex + 1}: ${escapeHtml(job.presets[presetIndex]?.name || '')}</div>`
+            : ''
+        }
         <div class="queue-item status-${escapeHtml(item.status || 'pending')}">
           <div class="queue-item-top">
-            <span class="queue-name">${idx + 1}. ${escapeHtml(item.name)}</span>
-            <div class="queue-item-right">
-              <span class="mini-badge ${st.cls}">${st.label}</span>
-              ${
-                canCheck
-                  ? `<button class="btn-check" type="button" data-check-queue="${idx}" title="${checkTitle}">Cek</button>`
-                  : ''
-              }
-            </div>
+            <span class="queue-num tabular">${idx + 1}</span>
+            <span class="queue-name truncate" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
+            <span class="mini-badge ${st.cls}">${st.label}</span>
+            ${
+              canCheck
+                ? `<button class="btn-link" type="button" data-check-queue="${idx}" title="${checkTitle}">Cek</button>`
+                : ''
+            }
           </div>
-          ${item.message ? `<div class="queue-msg">${escapeHtml(item.message)}</div>` : ''}
+          ${showMessage ? `<div class="queue-msg">${escapeHtml(item.message)}</div>` : ''}
         </div>
       `;
     })
@@ -1708,7 +1932,7 @@ function renderLogs() {
         <span class="log-text">${escapeHtml(entry.text)}</span>
         ${
           hasCheckTarget
-            ? `<button class="btn-check btn-check-inline" type="button" data-check-log="${escapeHtml(entry.id)}" title="${checkTitle}">Cek</button>`
+            ? `<button class="btn-link" type="button" data-check-log="${escapeHtml(entry.id)}" title="${checkTitle}">Cek</button>`
             : ''
         }
       </div>

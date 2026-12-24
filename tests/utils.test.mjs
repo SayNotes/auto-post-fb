@@ -18,6 +18,21 @@ import {
   fallbackGroupName,
 } from '../lib/url-utils.js';
 import {
+  appendPostHistory,
+  countPostsToday,
+  findRecentlyPostedGroups,
+  getEffectiveDelays,
+  migrateSettings,
+} from '../lib/safety.js';
+import {
+  buildPresetChain,
+  buildRetryPresets,
+  countRepeatedGroups,
+  findCampaignByDraft,
+  getFollowingCampaigns,
+  moveCampaignEarlier,
+} from '../lib/preset-chain.js';
+import {
   createGroupProfile,
   applyGroupProfile,
   updateGroupProfileSelection,
@@ -42,6 +57,7 @@ import {
 import {
   extractFacebookNavKey,
   isTabAtExpectedDestination,
+  hasReachedTargetGroup,
   isTransientScriptError,
   isTabClosedError,
   planJobRecovery,
@@ -605,8 +621,12 @@ function createMockDomEnv() {
     Event: MockEvent,
     DataTransfer: MockDataTransfer,
     URL,
-    setTimeout,
+    // The page script's clock runs 20x faster, so its timeouts do not slow the tests down
+    setTimeout: (fn, ms = 0) => setTimeout(fn, ms / 20),
     clearTimeout,
+    Date: { now: () => Date.now() * 20 },
+    navigator: {},
+    console,
   };
   win.window = win;
 
@@ -822,6 +842,19 @@ test('worker-recovery: matches Facebook destination URLs and distinguishes diffe
   );
 });
 
+test('worker-recovery: only accepts the real target group before posting', () => {
+  const g = (id) => `https://www.facebook.com/groups/${id}/`;
+  assert.equal(isTabAtExpectedDestination(g('1234'), g('123')), false);
+  assert.equal(isTabAtExpectedDestination(g('checkpoint-gaming'), g('123')), false);
+  const reached = (o) => hasReachedTargetGroup({ targetUrl: g('222'), isComplete: true, ...o });
+  assert.equal(reached({ tabUrl: g('222') }), true);
+  assert.equal(reached({ tabUrl: g('slug'), beforeUrl: g('111') }), true);
+  assert.equal(reached({ tabUrl: g('111'), beforeUrl: g('111') }), false);
+  assert.equal(reached({ tabUrl: g('slug'), beforeUrl: g('111'), isComplete: false }), false);
+  assert.equal(reached({ tabUrl: 'https://www.facebook.com/' }), false);
+  assert.equal(reached({ tabUrl: 'https://www.facebook.com/groups/feed/' }), false);
+});
+
 test('worker-recovery: classifies transient script errors vs closed tab errors', () => {
   assert.equal(isTransientScriptError('Frame with ID 0 was removed.'), true);
   assert.equal(isTransientScriptError('Cannot access contents of url'), true);
@@ -954,4 +987,188 @@ test('backup: round-trips settings, draft text/comment, images, groups, profiles
   // Rejects invalid/unrelated JSON files
   assert.equal(parseFullBackupPayload('not-json').ok, false);
   assert.equal(parseFullBackupPayload({ version: 2, groups: [] }).ok, false);
+});
+
+// ==========================================
+// OWN-POST DETECTION & SUBMIT PERMISSION
+// ==========================================
+const box = (top, height = 40) => ({ top, left: 0, width: 600, height });
+
+function addForeignPost({ MockElement, doc }, text) {
+  const feed = doc.body.appendChild(new MockElement('div', { role: 'feed' }, '', box(0, 900)));
+  const post = feed.appendChild(new MockElement('div', { role: 'article' }, text, box(10, 300)));
+  post.appendChild(new MockElement('a', { href: '/groups/123456/posts/999/' }, '1 mnt', box(20)));
+  const form = post.appendChild(new MockElement('form', {}, '', box(200)));
+  const input = form.appendChild(
+    new MockElement('div', { contenteditable: 'true', role: 'textbox', 'aria-label': 'Tulis komentar' }, '', box(200))
+  );
+  const button = form.appendChild(new MockElement('div', { role: 'button', 'aria-label': 'Komentari' }, '', box(250)));
+  return { input, button };
+}
+
+test('fb-poster: never comments on or "finds" another member\'s fresh post', async () => {
+  const text = 'Promo sepatu diskon besar';
+  const runs = [
+    { firstComment: 'WA', text },
+    { firstComment: 'WA', text, isPermalinkPage: true, postUrl: 'https://www.facebook.com/groups/123456/posts/999/' },
+    { firstComment: 'WA', text: '' },
+  ];
+  const results = await Promise.all(
+    runs.map(async (payload) => {
+      const env = createMockDomEnv();
+      const { input, button } = addForeignPost(env, 'Budi\nDicari kos dekat kampus');
+      const res = await env.win.__FB_AUTOPOST_COMMENT__(payload);
+      return { ok: res.ok, typed: input.innerText, clicks: button.clickCount };
+    })
+  );
+  for (const r of results) assert.deepEqual(r, { ok: false, typed: '', clicks: 0 });
+
+  const env = createMockDomEnv();
+  addForeignPost(env, 'Budi\nDicari kos dekat kampus');
+  const check = await env.win.__FB_AUTOPOST_VERIFY__({ text });
+  assert.equal(check.found, false);
+});
+
+test('fb-poster: ignores notice phrases written by members, still detects real notices', () => {
+  const env = createMockDomEnv();
+  addForeignPost(env, 'Tolong konfirmasi identitas anda sebelum COD');
+  assert.equal(env.helpers.detectAuthOrCheckpoint(), null);
+  env.doc.body.appendChild(new env.MockElement('div', {}, 'Anda diblokir sementara', box(0)));
+  assert.equal(env.helpers.detectAuthOrCheckpoint().code, 'RATE_LIMITED');
+});
+
+test('fb-poster: clicks Post only after the background worker allows it', async () => {
+  const runWith = async (sendMessage) => {
+    const env = createMockDomEnv();
+    const { MockElement, doc, win } = env;
+    win.chrome = { runtime: { sendMessage } };
+    const trigger = doc.body.appendChild(new MockElement('div', { role: 'button' }, 'Tulis sesuatu...', box(0)));
+    let postBtn;
+    trigger.addEventListener('click', () => {
+      const dialog = doc.body.appendChild(new MockElement('div', { role: 'dialog' }, 'Buat postingan', box(0, 500)));
+      const input = dialog.appendChild(new MockElement('div', { contenteditable: 'true', role: 'textbox' }, '', box(50)));
+      input.addEventListener('paste', (e) => (input.innerText = e.clipboardData.getData('text/plain')));
+      postBtn = dialog.appendChild(new MockElement('div', { role: 'button', 'aria-label': 'Posting' }, '', box(400)));
+      postBtn.addEventListener('click', () => {
+        doc.body.removeChild(dialog);
+        const feed = doc.body.appendChild(new MockElement('div', { role: 'feed' }, '', box(0, 900)));
+        const post = feed.appendChild(new MockElement('div', { role: 'article' }, 'Saya\nPromo sepatu diskon besar', box(10, 300)));
+        post.appendChild(new MockElement('a', { href: '/groups/123456/posts/777/' }, 'Baru saja', box(20)));
+      });
+    });
+    const res = await win.__FB_AUTOPOST_RUN__({ text: 'Promo sepatu diskon besar', jobId: 'j', index: 0, runId: 'r' });
+    return { res, clicks: postBtn.clickCount };
+  };
+
+  const [allowed, denied, unreachable] = await Promise.all([
+    runWith(async (msg) => ({ allow: msg.type === 'CONFIRM_SUBMIT' && msg.runId === 'r' })),
+    runWith(async () => ({ allow: false })),
+    runWith(async () => { throw new Error('Extension context invalidated.'); }),
+  ]);
+  assert.equal(allowed.clicks, 1);
+  assert.equal(allowed.res.status, 'posted');
+  assert.equal(allowed.res.postUrl, 'https://www.facebook.com/groups/123456/posts/777/');
+  for (const r of [denied, unreachable]) {
+    assert.equal(r.clicks, 0);
+    assert.equal(r.res.code, 'SUBMIT_DENIED');
+  }
+});
+
+// ==========================================
+// SAFETY SETTINGS & PRESET CHAIN
+// ==========================================
+test('safety: migrates old default delays, keeps custom ones, counts per calendar day', () => {
+  assert.equal(migrateSettings({ minDelaySec: 20, maxDelaySec: 45 }).minDelaySec, 120);
+  assert.equal(migrateSettings({ minDelaySec: 30, maxDelaySec: 60, dryRun: true }).minDelaySec, 30);
+  assert.equal(migrateSettings({ settingsVersion: 2, minDelaySec: 20, maxDelaySec: 45 }).minDelaySec, 20);
+  assert.equal(migrateSettings({ dailyLimit: 0 }).dailyLimit, 0);
+  assert.equal(migrateSettings({ dailyLimit: 'abc' }).dailyLimit, 20);
+  assert.deepEqual(getEffectiveDelays({ dryRun: true, minDelaySec: 300 }), { minDelaySec: 5, maxDelaySec: 10 });
+
+  const noon = new Date(2026, 5, 10, 12).getTime();
+  const hour = 3600000;
+  assert.equal(countPostsToday([{ t: noon - hour }, { t: noon - 13 * hour }], noon), 1);
+  assert.equal(appendPostHistory([{ t: noon - 40 * 24 * hour }], { t: noon }, noon).length, 1);
+  assert.equal(
+    findRecentlyPostedGroups([{ lastPostedAt: noon - 24 * hour }, { lastPostedAt: noon - 96 * hour }, {}], noon).length,
+    1
+  );
+});
+
+test('preset-chain: runs every other preset once, in order, and skips unusable ones', () => {
+  const groups = [{ id: 'g1', selected: true }, { id: 'g2', selected: false }];
+  const camp = (id, extra = {}) => ({ id, name: id, text: id, groupIds: ['g2'], ...extra });
+  const args = {
+    current: { name: 'b', templateText: 'edited', groupIds: ['g1', 'g2'] },
+    campaigns: [
+      camp('a'),
+      camp('b'),
+      camp('c', { enableFirstComment: true, firstComment: 'WA' }),
+      camp('off'),
+      camp('bad', { text: '{x' }),
+      camp('nogroup', { groupIds: ['deleted'] }),
+    ],
+    activeCampaignId: 'b',
+    excludedIds: ['off'],
+    groups,
+  };
+  assert.equal(buildPresetChain(args).presets.length, 1);
+
+  const { presets, skipped } = buildPresetChain({ ...args, enabled: true });
+  assert.deepEqual(presets.map((p) => p.name), ['b', 'c', 'a']);
+  assert.equal(presets[0].templateText, 'edited');
+  assert.equal(presets[1].firstCommentText, 'WA');
+  assert.deepEqual(presets[1].groupIds, ['g2']);
+  assert.deepEqual(skipped.map((s) => s.name), ['bad', 'nogroup']);
+  assert.equal(countRepeatedGroups(presets), 1);
+
+  // The preset already open in the composer is never queued a second time
+  const reopened = buildPresetChain({
+    ...args,
+    enabled: true,
+    activeCampaignId: '',
+    current: { name: 'draf', templateText: 'a', groupIds: ['g1', 'g2'] },
+  });
+  assert.equal(reopened.presets.filter((p) => p.templateText === 'a').length, 1);
+  assert.equal(findCampaignByDraft(args.campaigns, 'c', 'WA').id, 'c');
+  assert.equal(findCampaignByDraft(args.campaigns, ''), null);
+
+  const abc = [camp('a'), camp('b'), camp('c')];
+  const order = (list) => getFollowingCampaigns(list, 'c').map((c) => c.id).join('');
+  assert.equal(order(abc), 'ab');
+  assert.equal(order(moveCampaignEarlier(abc, 'c', 'b')), 'ba');
+  assert.equal(moveCampaignEarlier(abc, 'c', 'a'), abc);
+
+  const retry = buildRetryPresets({
+    presets: [{ name: 'b', templateText: 'B', mediaKey: 'j:0' }, { name: 'c', templateText: 'C', mediaKey: 'j:1' }],
+    queue: [
+      { id: 'g1', presetIndex: 0, status: 'posted' },
+      { id: 'g2', presetIndex: 1, status: 'failed' },
+    ],
+  });
+  assert.equal(retry.length, 1);
+  assert.equal(retry[0].templateText, 'C');
+  assert.equal(retry[0].mediaKey, 'j:1');
+  assert.deepEqual(retry[0].groupIds, ['g2']);
+});
+
+test('fb-poster: keeps line spacing by inserting multi-line captions with soft line breaks', async () => {
+  const text = 'PROMO KOPI\n\n- Arabika 50rb\n- Robusta 40rb';
+  const insert = async (onPaste, onBreak) => {
+    const { MockElement, doc, helpers } = createMockDomEnv();
+    const editor = doc.body.appendChild(
+      new MockElement('div', { contenteditable: 'true', role: 'textbox' }, '', box(0))
+    );
+    editor.addEventListener('paste', (e) => onPaste(editor, e.clipboardData.getData('text/plain')));
+    editor.addEventListener('beforeinput', (e) => e.inputType === 'insertLineBreak' && onBreak(editor));
+    return { ok: await helpers.insertTextIntoEditor(editor, text), result: editor.innerText };
+  };
+  // A rich-text editor doubles newlines inside one paste, but not explicit line breaks
+  const append = (el, value) => (el.innerText += value.replace(/\n/g, '\n\n'));
+
+  assert.deepEqual(await insert(append, (el) => (el.innerText += '\n')), { ok: true, result: text });
+
+  // Content that ends up duplicated is reported as a failure instead of being posted
+  const doubled = await insert((el, value) => (el.innerText += value + value), () => {});
+  assert.equal(doubled.ok, false);
 });

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "FB Group AutoPost — 1-Klik Multi Grup",
   "short_name": "FB AutoPost",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Post otomatis ke banyak grup Facebook sekaligus dengan 1 klik. Mendukung teks, multi-gambar, variasi Spintax, scan grup otomatis, dan jeda aman.",
   "permissions": [
     "storage",
@@ -10,7 +10,8 @@
     "tabs",
     "scripting",
     "sidePanel",
-    "alarms"
+    "alarms",
+    "notifications"
   ],
   "host_permissions": [
     "https://www.facebook.com/*",

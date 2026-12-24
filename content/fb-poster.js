@@ -42,8 +42,24 @@
     return null;
   }
 
+  /**
+   * Page text without group posts and typed captions, so words written by members
+   * (or by the user) are never mistaken for a Facebook notice.
+   */
+  function getNoticeText(root = document.body) {
+    let text = (root?.innerText || '').toLowerCase();
+    if (!text) return '';
+    const userContent = root.querySelectorAll(
+      'div[role="feed"], div[role="article"], div[aria-posinset], div[contenteditable="true"]'
+    );
+    for (const el of Array.from(userContent)) {
+      const part = (el.innerText || '').toLowerCase().trim();
+      if (part.length >= 8) text = text.split(part).join(' ');
+    }
+    return text;
+  }
+
   function detectAuthOrCheckpoint() {
-    const href = location.href.toLowerCase();
     const path = location.pathname.toLowerCase();
 
     if (path.startsWith('/login') || document.querySelector('#loginform, form[action*="/login"]')) {
@@ -54,9 +70,8 @@
     }
 
     if (
-      path.includes('/checkpoint') ||
-      path.includes('/two_step_verification') ||
-      href.includes('checkpoint')
+      path.startsWith('/checkpoint') ||
+      path.startsWith('/two_step_verification')
     ) {
       return {
         code: 'CHECKPOINT',
@@ -64,7 +79,7 @@
       };
     }
 
-    const bodyText = (document.body?.innerText || '').toLowerCase();
+    const bodyText = getNoticeText();
     const blockPhrases = [
       "you're temporarily blocked",
       'anda diblokir sementara',
@@ -193,7 +208,41 @@
     return true;
   }
 
+  /** Editor content as plain text: one line per paragraph or line break. */
+  function readEditorText(textbox) {
+    const readNode = (node) => {
+      if (node.nodeType === 3) return node.textContent || '';
+      if (node.nodeName === 'BR') {
+        // Lexical adds this one only to give an empty line its height
+        return node.hasAttribute('data-lexical-managed-linebreak') ? '' : '\n';
+      }
+      if (node.nodeName === 'IMG') return node.getAttribute('alt') || '';
+      return Array.from(node.childNodes || []).map(readNode).join('');
+    };
+    const paragraphs = Array.from(textbox.querySelectorAll('p'));
+    if (paragraphs.length === 0) return textbox.innerText || '';
+    return paragraphs.map(readNode).join('\n');
+  }
+
+  function hasSameLines(textbox, text) {
+    const toLines = (str) => str.replace(/\s+$/, '').split(/\r?\n/).map(normalizeForMatch).join('\n');
+    return toLines(readEditorText(textbox)) === toLines(text);
+  }
+
+  /** Never publish a caption that ended up cut off or inserted twice. */
+  function hasPlausibleLength(textbox, text) {
+    const expected = normalizeForMatch(text).length;
+    if (expected < 10) return true;
+    const actual = normalizeForMatch(readEditorText(textbox)).length;
+    return actual >= expected * 0.8 && actual <= expected * 1.5;
+  }
+
   async function insertTextIntoEditor(textbox, text, options = {}) {
+    const inserted = await typeTextIntoEditor(textbox, text, options);
+    return inserted && hasPlausibleLength(textbox, text);
+  }
+
+  async function typeTextIntoEditor(textbox, text, options = {}) {
     if (!text) return true;
     const { isComment = false } = options;
 
@@ -229,21 +278,51 @@
       return currentRaw.length >= Math.min(3, normalizeText(text).length);
     }
 
+    function pasteText(value) {
+      try {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', value);
+        textbox.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })
+        );
+      } catch {
+        // Ignore and try fallback below
+      }
+    }
+
     placeCaretAtEnd(textbox);
 
-    // Primary strategy: synthetic ClipboardEvent paste (best support for Lexical editor + newlines + emoji)
-    try {
-      const dt = new DataTransfer();
-      dt.setData('text/plain', text);
-      const pasteEvent = new ClipboardEvent('paste', {
-        clipboardData: dt,
-        bubbles: true,
-        cancelable: true,
-      });
-      textbox.dispatchEvent(pasteEvent);
-    } catch {
-      // Ignore and try fallback below
+    // Multi-line text: paste line by line with soft line breaks. Pasting it in one go makes
+    // a rich-text Lexical editor turn every newline into a paragraph (double spacing).
+    const textLines = text.split(/\r?\n/);
+    if (textLines.length > 1) {
+      for (let i = 0; i < textLines.length; i++) {
+        if (textLines[i]) pasteText(textLines[i]);
+        if (i < textLines.length - 1) {
+          textbox.dispatchEvent(
+            new InputEvent('beforeinput', {
+              bubbles: true,
+              cancelable: true,
+              inputType: 'insertLineBreak',
+            })
+          );
+        }
+        await sleep(25);
+      }
+      await sleep(300);
+      if (hasSameLines(textbox, text)) return true;
+
+      // Layout differs: select everything so the paste below replaces it
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(textbox);
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      await sleep(150);
     }
+
+    // Paste in one go (single line, or fallback)
+    pasteText(text);
 
     await sleep(450);
     if (hasExpectedText()) {
@@ -463,14 +542,14 @@
     }
 
     if (dialog && dialog.isConnected && isVisible(dialog)) {
-      const dialogText = (dialog.innerText || '').toLowerCase();
+      const dialogText = getNoticeText(dialog);
       if (PENDING_APPROVAL_PHRASES.some((p) => dialogText.includes(p))) {
         return true;
       }
     }
 
     if (!hadPendingBefore) {
-      const bodyText = (document.body?.innerText || '').toLowerCase();
+      const bodyText = getNoticeText();
       if (PENDING_APPROVAL_PHRASES.some((p) => bodyText.includes(p))) {
         return true;
       }
@@ -495,13 +574,13 @@
   }
 
   function detectDialogPostError(dialog) {
-    if (!dialog || !dialog.isConnected || !isVisible(dialog)) return null;
-    const dialogText = (dialog.innerText || '').toLowerCase();
-    const matched = DIALOG_ERROR_PHRASES.find((p) => dialogText.includes(p));
+    const dialogOpen = dialog && dialog.isConnected && isVisible(dialog);
+    const noticeText = `${getToastAndAlertText()} ${dialogOpen ? getNoticeText(dialog) : ''}`;
+    const matched = DIALOG_ERROR_PHRASES.find((p) => noticeText.includes(p));
     if (!matched) return null;
     return {
       code: 'FB_POST_ERROR',
-      message: 'Facebook menampilkan pesan gagal pada kotak posting. Periksa tab Facebook untuk detailnya.',
+      message: 'Facebook menampilkan pesan gagal memposting. Periksa tab Facebook untuk detailnya.',
     };
   }
 
@@ -791,7 +870,7 @@
       if (head) heads.add(head);
     }
 
-    const bodyText = (document.body?.innerText || '').toLowerCase();
+    const bodyText = getNoticeText();
     const hadPendingPhrase = PENDING_APPROVAL_PHRASES.some((p) => bodyText.includes(p));
 
     return {
@@ -802,32 +881,32 @@
     };
   }
 
-  function extractMatchSnippets(postedText) {
-    const rawLines = String(postedText || '')
+  function getMatchLines(postedText) {
+    return String(postedText || '')
       .split(/\r?\n/)
       .map((l) => normalizeForMatch(l))
-      .filter((l) => l.length >= 4);
+      .filter((l) => l.length >= 4)
+      .slice(0, 4);
+  }
 
-    const snippets = [];
-    for (const line of rawLines.slice(0, 4)) {
-      const longPart = line.slice(0, 48).trim();
-      if (longPart.length >= 4) snippets.push(longPart);
-      if (line.length > 22) {
-        snippets.push(line.slice(0, 22).trim());
-      }
-      // Also include a middle word slice in case FB alters/truncates the start
-      const words = line.split(' ').filter(Boolean);
-      if (words.length >= 5) {
-        const mid = words.slice(1, 5).join(' ');
-        if (mid.length >= 6) snippets.push(mid);
-      }
-    }
+  /** Very short or empty captions cannot be told apart from other members' posts. */
+  function isIdentifiableText(postedText) {
+    return getMatchLines(postedText).reduce((sum, l) => sum + l.length, 0) >= 10;
+  }
 
-    if (snippets.length === 0) {
-      const flat = normalizeForMatch(postedText).slice(0, 40).trim();
-      if (flat.length >= 3) snippets.push(flat);
+  /** True only when enough of the caption appears in the (normalized) post text. */
+  function matchesPostedText(matchText, postedText) {
+    if (!isIdentifiableText(postedText)) return false;
+    let matched = 0;
+    let total = 0;
+    for (const line of getMatchLines(postedText)) {
+      const probe = line.slice(0, 48).trim();
+      const shortProbe = line.slice(0, 22).trim();
+      total += probe.length;
+      if (matchText.includes(probe)) matched += probe.length;
+      else if (matchText.includes(shortProbe)) matched += shortProbe.length;
     }
-    return Array.from(new Set(snippets.filter(Boolean)));
+    return matched >= Math.min(20, total);
   }
 
   function isFreshArticle(article, headerSlice, fullText) {
@@ -845,11 +924,18 @@
     return false;
   }
 
+  /**
+   * Find the user's own new post. With a recognizable caption the text must match, so
+   * another member's fresh post is never picked. Without one, a result is only a hint
+   * that something new appeared: never comment on it or store its URL.
+   */
   function findNewlyPublishedPost(postedText, beforeSnapshot = null, maxCandidates = 16) {
+    const canIdentify = isIdentifiableText(postedText);
+    if (!canIdentify && !beforeSnapshot) return null;
+
     const candidates = getTopLevelArticles(maxCandidates);
     if (candidates.length === 0) return null;
 
-    const snippets = extractMatchSnippets(postedText);
     const pinnedRegex = /(postingan disematkan|pinned post|disematkan|unggulan|featured)/i;
 
     let bestArticle = null;
@@ -878,15 +964,18 @@
 
       const isExistingFingerprint = Boolean(
         beforeSnapshot &&
-          ((postUrl && beforeSnapshot.urls.has(postUrl)) ||
-            (headKey && headKey.length >= 12 && beforeSnapshot.heads.has(headKey)))
+          (postUrl
+            ? beforeSnapshot.urls.has(postUrl)
+            : headKey && headKey.length >= 12 && beforeSnapshot.heads.has(headKey))
       );
       const isExistingFromBefore = isExistingDom || isExistingFingerprint;
       const isNewArticle = Boolean(beforeSnapshot && !isExistingFromBefore);
 
       let score = maxCandidates - idx;
-      const matchesSnippet =
-        snippets.length > 0 && snippets.some((snippet) => matchText.includes(snippet));
+      const matchesSnippet = matchesPostedText(matchText, postedText);
+      if (canIdentify && !matchesSnippet) return;
+      // An older post with the same caption is not the one just submitted
+      if (canIdentify && isExistingFromBefore) return;
       const isFresh = isFreshArticle(article, headerSlice, rawText);
       const isPinned = pinnedRegex.test(headerSlice);
 
@@ -1243,13 +1332,24 @@
   }
 
   async function postFirstComment(postedText, commentText, preFoundArticle = null, beforeSnapshot = null, options = {}) {
-    const { isPermalinkPage = false } = options;
+    const { isPermalinkPage = false, expectedPostUrl = '' } = options;
+    const canIdentify = isIdentifiableText(postedText);
 
     let article = preFoundArticle && preFoundArticle.isConnected ? preFoundArticle : null;
     if (!article) {
       if (isPermalinkPage) {
-        article = await waitFor(() => findPermalinkPostContainer(), 10000, 350);
-      } else {
+        // Never comment on a permalink page unless it is provably our own post
+        const expectedId = String(expectedPostUrl).split('/').filter(Boolean).pop() || '';
+        const isExpectedPage = Boolean(expectedId) && location.href.includes(expectedId);
+        article = await waitFor(() => {
+          const container = findPermalinkPostContainer();
+          if (!container) return null;
+          const isOwn = canIdentify
+            ? matchesPostedText(normalizeForMatch(container.innerText || ''), postedText)
+            : isExpectedPage;
+          return isOwn ? container : null;
+        }, 10000, 350);
+      } else if (canIdentify) {
         // Scroll to top so Facebook renders the new post at the top of the group feed
         window.scrollTo({ top: 0, behavior: 'instant' });
         await sleep(1800);
@@ -1274,7 +1374,9 @@
         ok: false,
         failCode: 'POST_NOT_FOUND',
         postUrl: findToastPostUrl(beforeSnapshot?.urls),
-        reason: 'Postingan baru belum muncul di feed atas (mungkin perlu refresh/moderasi).',
+        reason: canIdentify
+          ? 'Postingan baru belum muncul di feed atas (mungkin perlu refresh/moderasi).'
+          : 'Teks postingan terlalu pendek untuk dikenali, jadi komentar dilewati agar tidak salah postingan.',
       };
     }
 
@@ -1446,6 +1548,19 @@
     }, 5500);
   }
 
+  /**
+   * Ask the background worker right before clicking Post. It refuses when the queue was
+   * paused, stopped, skipped, or replaced; no answer also means "do not post".
+   */
+  async function requestSubmitPermission({ jobId, index, runId }) {
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'CONFIRM_SUBMIT', jobId, index, runId });
+      return Boolean(res?.allow);
+    } catch {
+      return false;
+    }
+  }
+
   window.__FB_AUTOPOST_RUN__ = async function runAutoPost(payload) {
     const executeRun = async () => {
       let submitClicked = false;
@@ -1554,6 +1669,13 @@
       const beforeSnapshot = captureFeedSnapshot();
 
       await sleep(600 + Math.floor(Math.random() * 600));
+      if (!(await requestSubmitPermission(payload))) {
+        return {
+          ok: false,
+          code: 'SUBMIT_DENIED',
+          message: 'Dibatalkan sebelum tombol Posting diklik.',
+        };
+      }
       submitClicked = true;
       const submitClickedAt = Date.now();
       humanClick(postBtn);
@@ -1565,10 +1687,16 @@
       let toastPostUrl = null;
       let lastSubmittingAt = submitClickedAt;
 
+      const findOwnPost = () =>
+        isIdentifiableText(text) ? findNewlyPublishedPost(text, beforeSnapshot) : null;
+
       const checkSubmitOutcome = () => {
         if (!toastPostUrl) {
           toastPostUrl = findToastPostUrl(beforeSnapshot.urls);
         }
+
+        const dialogErr = detectDialogPostError(dialog);
+        if (dialogErr) return dialogErr;
 
         const stillOpen = dialog.isConnected && isVisible(dialog);
         if (!stillOpen) return 'closed';
@@ -1583,9 +1711,6 @@
 
         const blockNow = detectAuthOrCheckpoint();
         if (blockNow) return blockNow;
-
-        const dialogErr = detectDialogPostError(dialog);
-        if (dialogErr) return dialogErr;
 
         if (detectPostSuccessSignal(dialog, textbox)) {
           return 'closed';
@@ -1605,7 +1730,7 @@
 
         // After 3s, also check if the new post already rendered in the group feed
         if (Date.now() - submitClickedAt >= 3000) {
-          const newArticle = findNewlyPublishedPost(text, beforeSnapshot);
+          const newArticle = findOwnPost();
           if (newArticle) return 'feed_confirmed';
         }
 
@@ -1659,10 +1784,10 @@
       // Fallback verification even if waitFor timed out: check feed once more so uploads are not marked failed
       let publishedArticle = null;
       try {
-        publishedArticle = findNewlyPublishedPost(text, beforeSnapshot);
+        publishedArticle = findOwnPost();
         if (!publishedArticle && !confirmedPublished) {
           publishedArticle = await waitFor(
-            () => findNewlyPublishedPost(text, beforeSnapshot),
+            findOwnPost,
             3500,
             500
           );
@@ -1679,7 +1804,7 @@
         try {
           if (!publishedArticle) {
             publishedArticle = await waitFor(
-              () => findNewlyPublishedPost(text, beforeSnapshot),
+              findOwnPost,
               firstComment && firstComment.trim() ? 9000 : 4000,
               500
             );
@@ -1813,9 +1938,9 @@
 
       // Check for pending approval indicators on the group page
       const pendingUrl = findPendingContentUrl();
-      const bodyText = (document.body?.innerText || '').toLowerCase();
+      const bodyText = getNoticeText();
+      // The "my content" link alone is on every group page, so it proves nothing
       const hasPendingBanner =
-        Boolean(pendingUrl) ||
         PENDING_APPROVAL_PHRASES.some((p) => bodyText.includes(p));
 
       if (hasPendingBanner) {
@@ -1846,7 +1971,7 @@
 
   window.__FB_AUTOPOST_COMMENT__ = async function runAutoCommentFallback(payload) {
     try {
-      const { text = '', firstComment = '', isPermalinkPage = false } = payload || {};
+      const { text = '', firstComment = '', isPermalinkPage = false, postUrl = '' } = payload || {};
       if (!firstComment || !firstComment.trim()) {
         return { ok: false, failCode: 'EMPTY_COMMENT', reason: 'Teks komentar kosong.' };
       }
@@ -1856,7 +1981,10 @@
         return { ok: false, failCode: authIssue.code, reason: authIssue.message };
       }
 
-      const res = await postFirstComment(text, firstComment, null, null, { isPermalinkPage });
+      const res = await postFirstComment(text, firstComment, null, null, {
+        isPermalinkPage,
+        expectedPostUrl: postUrl,
+      });
       return res;
     } catch (err) {
       return {
@@ -1871,7 +1999,9 @@
   window.__FB_AUTOPOST_INTERNALS__ = {
     normalizeText,
     normalizeForMatch,
-    extractMatchSnippets,
+    detectAuthOrCheckpoint,
+    insertTextIntoEditor,
+    matchesPostedText,
     getTopLevelArticles,
     captureFeedSnapshot,
     findNewlyPublishedPost,

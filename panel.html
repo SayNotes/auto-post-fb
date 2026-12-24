@@ -7,35 +7,18 @@
   <link rel="stylesheet" href="panel.css" />
 </head>
 <body>
-  <div class="app">
-    <!-- Top Header -->
+  <div class="app" data-tab="compose">
     <header class="topbar">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M22 2L11 13" />
-            <path d="M22 2L15 22L11 13L2 9L22 2Z" />
-          </svg>
-        </div>
-        <div>
-          <h1 class="brand-title">FB AutoPost</h1>
-          <p class="brand-sub">Multi-Grup 1 Klik</p>
-        </div>
+        <div class="brand-mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13" /><path d="M22 2L15 22L11 13L2 9L22 2Z" /></svg></div>
+        <h1 class="brand-title">FB AutoPost</h1>
       </div>
-
       <div class="topbar-actions">
         <span id="globalStatusPill" class="status-pill status-idle">Siap</span>
-        <button id="btnOpenFullTab" class="icon-btn" title="Buka di Tab Penuh" aria-label="Buka di Tab Penuh">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M15 3h6v6" />
-            <path d="M10 14L21 3" />
-            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-          </svg>
-        </button>
+        <button id="btnOpenFullTab" class="icon-btn" type="button" title="Buka di tab penuh" aria-label="Buka di tab penuh"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M10 14L21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></svg></button>
       </div>
     </header>
 
-    <!-- Navigation Tabs -->
     <nav class="tabs" role="tablist">
       <button class="tab-btn active" data-tab="compose" role="tab" aria-selected="true">Tulis</button>
       <button class="tab-btn" data-tab="groups" role="tab" aria-selected="false">
@@ -47,464 +30,374 @@
       <button class="tab-btn" data-tab="settings" role="tab" aria-selected="false">Atur</button>
     </nav>
 
-    <!-- Toast Notification -->
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <!-- Active Job Mini Banner (visible across tabs when running/paused/waiting) -->
+    <!-- Running queue, visible on every tab -->
     <div id="activeBanner" class="active-banner hidden">
-      <div class="active-banner-top">
-        <div class="active-banner-info">
-          <span id="bannerPulse" class="pulse-dot"></span>
-          <span id="bannerText" class="banner-text">Memproses...</span>
-        </div>
-        <div class="banner-counter-wrap tabular">
-          <span id="bannerPct" class="banner-pct">0%</span>
-          <span class="banner-sep">/</span>
-          <span id="bannerCounter">0/0</span>
-        </div>
+      <div class="row-start">
+        <span id="bannerPulse" class="pulse-dot"></span>
+        <span id="bannerText" class="banner-text truncate">Memproses...</span>
+        <span id="bannerCounter" class="meta-text tabular">0/0</span>
       </div>
       <div class="progress-track">
         <div id="bannerProgress" class="progress-fill" style="width: 0%"></div>
       </div>
-      <div class="banner-eta-grid">
-        <div class="eta-cell">
-          <span class="eta-label">Sisa Waktu</span>
-          <span id="bannerEtaRemaining" class="eta-value tabular">—</span>
-        </div>
-        <div class="eta-cell">
-          <span class="eta-label">Estimasi Selesai</span>
-          <span id="bannerEtaClock" class="eta-value tabular">—</span>
-        </div>
+      <div class="row meta-text tabular">
+        <span>Sisa <span id="bannerEtaRemaining">—</span></span>
+        <span id="bannerEtaFinish">Selesai sekitar <span id="bannerEtaClock">—</span></span>
       </div>
       <div id="bannerPauseReason" class="banner-reason hidden"></div>
-      <div class="active-banner-actions">
-        <button id="btnBannerPause" class="btn btn-secondary btn-xs">Jeda</button>
-        <button id="btnBannerResume" class="btn btn-primary btn-xs hidden">Lanjutkan</button>
-        <button id="btnBannerSkip" class="btn btn-secondary btn-xs">Lewati</button>
-        <button id="btnBannerStop" class="btn btn-danger btn-xs">Hentikan</button>
+      <div class="banner-actions">
+        <button id="btnBannerPause" class="btn btn-secondary btn-sm" type="button">Jeda</button>
+        <button id="btnBannerResume" class="btn btn-primary btn-sm hidden" type="button">Lanjutkan</button>
+        <button id="btnBannerSkip" class="btn btn-secondary btn-sm" type="button" title="Lewati grup ini">Lewati</button>
+        <button id="btnBannerSkipPreset" class="btn btn-secondary btn-sm hidden" type="button" title="Lewati sisa grup di preset ini">Preset Berikutnya</button>
+        <button id="btnBannerStop" class="btn btn-danger btn-sm" type="button">Hentikan</button>
       </div>
     </div>
 
-    <!-- Main Scrollable Content -->
     <main class="main-content">
-      <!-- TAB 1: COMPOSE -->
+      <!-- TAB 1: TULIS -->
       <section id="tab-compose" class="tab-panel active">
-        <!-- Campaign Preset Bar (Text + Comment + Photos + Group Profile) -->
         <div class="card">
-          <div class="card-header">
-            <span class="card-label">Preset Kampanye</span>
-            <button id="btnToggleCampaignSave" class="btn-link" type="button">+ Simpan Kampanye</button>
+          <div class="section">
+            <div class="row">
+              <label for="campaignSelect" class="title">Preset Kampanye</label>
+              <button id="btnToggleCampaignSave" class="btn-link" type="button" title="Simpan teks, komentar, foto, dan grup saat ini sebagai preset baru">+ Simpan baru</button>
+            </div>
+            <div class="row-start">
+              <select id="campaignSelect" class="select-input"></select>
+              <button id="btnUpdateCampaign" class="btn btn-secondary hidden" type="button" title="Simpan teks, komentar, foto, dan grup saat ini ke preset ini">Perbarui</button>
+              <button id="btnDeleteCampaign" class="icon-btn is-danger hidden" type="button" title="Hapus preset ini" aria-label="Hapus preset ini"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6M14 11v6M9 6V4h6v2" /></svg></button>
+            </div>
+            <div id="saveCampaignForm" class="row-start hidden">
+              <input id="newCampaignNameInput" type="text" class="text-input" placeholder="Nama preset" aria-label="Nama preset baru" maxlength="60" />
+              <button id="btnConfirmSaveCampaign" class="btn btn-primary" type="button">Simpan</button>
+              <button id="btnCancelSaveCampaign" class="btn btn-secondary" type="button">Batal</button>
+            </div>
           </div>
-          <div class="template-row">
-            <select id="campaignSelect" class="select-input">
-              <option value="">-- Pilih preset kampanye --</option>
-            </select>
-            <button
-              id="btnUpdateCampaign"
-              class="btn btn-secondary btn-xs hidden"
-              type="button"
-              title="Perbarui kampanye terpilih dengan teks, komentar, foto, dan grup saat ini"
-            >
-              Update
-            </button>
-            <button id="btnDeleteCampaign" class="icon-btn" title="Hapus kampanye terpilih" aria-label="Hapus kampanye">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="3 6 5 6 21 6" />
-                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                <path d="M10 11v6" />
-                <path d="M14 11v6" />
-              </svg>
-            </button>
-          </div>
-          <div id="saveCampaignForm" class="inline-form hidden">
-            <input
-              id="newCampaignNameInput"
-              type="text"
-              class="text-input"
-              placeholder="Nama kampanye (mis. Promo Kopi Pagi)"
-              maxlength="60"
-            />
-            <button id="btnConfirmSaveCampaign" class="btn btn-primary btn-sm" type="button">Simpan</button>
-            <button id="btnCancelSaveCampaign" class="btn btn-secondary btn-sm" type="button">Batal</button>
-          </div>
-          <p class="helper-text">
-            Menyimpan 1 paket lengkap: <strong>teks, komentar pertama, foto, &amp; profil grup</strong> untuk 1-klik muat ulang.
-          </p>
         </div>
 
-        <!-- Post Caption + Spintax -->
+        <!-- Content: caption, photos, first comment -->
         <div class="card">
-          <div class="card-header">
-            <label for="postText" class="card-label">Teks Postingan &amp; Spintax</label>
-            <span id="comboBadge" class="meta-badge tabular">0 variasi</span>
-          </div>
-
-          <textarea
-            id="postText"
-            class="textarea-input"
-            rows="6"
-            placeholder="{Halo|Hai|Permisi} {kak|teman-teman} di {{grup}}!&#10;&#10;{Ready stok|Tersedia hari ini} produk terbaru kami. {Minat langsung DM|Chat untuk detail lengkap}!"
-          ></textarea>
-
-          <div id="spintaxError" class="inline-error hidden"></div>
-
-          <!-- Spintax Quick Chips -->
-          <div class="chip-bar">
-            <button type="button" class="chip" data-insert="{Pilihan 1|Pilihan 2}">+ {Spintax}</button>
-            <button type="button" class="chip" data-insert="{{grup}}">{{grup}}</button>
-            <button type="button" class="chip" data-insert="{{tanggal}}">{{tanggal}}</button>
-            <button type="button" class="chip" data-insert="{{jam}}">{{jam}}</button>
-            <button type="button" class="chip" data-insert="{{acak}}">{{acak}}</button>
-          </div>
-
-          <!-- Live Spintax Preview -->
-          <details id="previewDetails" class="preview-box">
-            <summary class="preview-summary">
-              <span>Lihat Contoh Variasi Spintax</span>
-              <button type="button" id="btnRefreshPreview" class="btn-link">Acak Lagi</button>
-            </summary>
-            <div id="previewList" class="preview-list"></div>
-          </details>
-        </div>
-
-        <!-- Auto First Comment (Link in Comment) -->
-        <div class="card">
-          <div class="card-header">
-            <label for="enableFirstComment" class="card-label cursor-pointer">
-              Auto Komentar Pertama (Link WA / Toko)
-            </label>
-            <input type="checkbox" id="enableFirstComment" class="toggle-switch" />
-          </div>
-
-          <div id="firstCommentBody" class="comment-body hidden">
-            <textarea
-              id="firstCommentText"
-              class="textarea-input textarea-compact"
-              rows="3"
-              placeholder="{Order cepat via WA|Info lengkap &amp; pemesanan}: https://wa.me/62812xxxx"
-            ></textarea>
-            <div id="commentSpintaxError" class="inline-error hidden"></div>
+          <div class="section">
+            <div class="row">
+              <label for="postText" class="title">Teks Postingan</label>
+              <span id="comboBadge" class="meta-text tabular">0 variasi</span>
+            </div>
+            <textarea id="postText" class="textarea-input" rows="6" placeholder="{Halo|Hai|Permisi} {kak|teman-teman} di {{grup}}!&#10;&#10;{Ready stok|Tersedia hari ini} produk terbaru kami. {Minat langsung DM|Chat untuk detail lengkap}!"></textarea>
+            <div id="spintaxError" class="inline-error hidden"></div>
             <div class="chip-bar">
-              <button type="button" class="chip comment-chip" data-comment-insert="{Order via WA|Chat di sini}">+ {Spintax}</button>
-              <button type="button" class="chip comment-chip" data-comment-insert="{{grup}}">{{grup}}</button>
-              <button type="button" class="chip comment-chip" data-comment-insert="{{acak}}">{{acak}}</button>
+              <button type="button" class="chip" data-insert="{Pilihan 1|Pilihan 2}" title="Sisipkan pilihan kata acak">{a|b}</button>
+              <button type="button" class="chip" data-insert="{{grup}}" title="Nama grup">grup</button>
+              <button type="button" class="chip" data-insert="{{tanggal}}" title="Tanggal hari ini">tanggal</button>
+              <button type="button" class="chip" data-insert="{{jam}}" title="Jam saat diposting">jam</button>
+              <button type="button" class="chip" data-insert="{{acak}}" title="Kode unik 4 karakter">acak</button>
             </div>
-            <p class="helper-text">
-              Taruh link di komentar agar jangkauan caption tetap tinggi. Otomatis dilewati bila grup memakai persetujuan admin.
-            </p>
+            <details id="previewDetails" class="preview-box">
+              <summary class="preview-summary">
+                <span>Contoh hasil</span>
+                <button type="button" id="btnRefreshPreview" class="btn-link">Acak lagi</button>
+              </summary>
+              <div id="previewList" class="preview-list"></div>
+            </details>
+          </div>
+
+          <div class="section">
+            <div class="row">
+              <span class="title">Foto</span>
+              <div class="row-start">
+                <span id="imageSummary" class="meta-text tabular">0 foto</span>
+                <button type="button" id="btnClearImages" class="btn-link text-red hidden">Hapus semua</button>
+              </div>
+            </div>
+            <div id="imageGrid" class="image-grid hidden"></div>
+            <label id="dropZone" class="dropzone" for="imageInput">
+              <input id="imageInput" type="file" accept="image/*" multiple hidden />
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="M21 15l-5-5L5 21" /></svg>
+              <span>Pilih atau seret foto ke sini (maks. 10)</span>
+            </label>
+          </div>
+
+          <div class="section">
+            <div class="row">
+              <div>
+                <label for="enableFirstComment" class="title">Komentar Pertama</label>
+                <p class="desc">Cocok untuk link WA atau toko. Dilewati jika postingan menunggu persetujuan admin.</p>
+              </div>
+              <input type="checkbox" id="enableFirstComment" class="toggle-switch" />
+            </div>
+            <div id="firstCommentBody" class="section-body hidden">
+              <textarea id="firstCommentText" class="textarea-input" rows="3" aria-label="Isi komentar pertama" placeholder="{Order cepat via WA|Info lengkap &amp; pemesanan}: https://wa.me/62812xxxx"></textarea>
+              <div id="commentSpintaxError" class="inline-error hidden"></div>
+              <div class="chip-bar">
+                <button type="button" class="chip comment-chip" data-comment-insert="{Order via WA|Chat di sini}" title="Sisipkan pilihan kata acak">{a|b}</button>
+                <button type="button" class="chip comment-chip" data-comment-insert="{{grup}}" title="Nama grup">grup</button>
+                <button type="button" class="chip comment-chip" data-comment-insert="{{acak}}" title="Kode unik 4 karakter">acak</button>
+              </div>
+            </div>
           </div>
         </div>
 
-        <!-- Multi-Image Upload -->
+        <!-- Where and how it will be sent -->
         <div class="card">
-          <div class="card-header">
-            <span class="card-label">Gambar / Foto</span>
-            <div class="card-header-right">
-              <span id="imageSummary" class="meta-text tabular">0 foto</span>
-              <button type="button" id="btnClearImages" class="btn-link text-rose hidden">Hapus Semua</button>
+          <div class="section">
+            <div class="row">
+              <label for="composeProfileSelect" class="title">Grup Tujuan</label>
+              <button type="button" id="btnGoGroups" class="btn-link tabular"><span id="selectedGroupsSummary">0 grup terpilih</span> &rarr;</button>
+            </div>
+            <select id="composeProfileSelect" class="select-input"></select>
+          </div>
+
+          <div class="section">
+            <div class="row">
+              <div>
+                <label for="enablePresetChain" class="title">Lanjut ke Preset Berikutnya</label>
+                <p class="desc">Setelah selesai, lanjut ke preset lain sesuai urutan ini.</p>
+              </div>
+              <input type="checkbox" id="enablePresetChain" class="toggle-switch" />
+            </div>
+            <div id="presetChainList" class="chain-list hidden"></div>
+          </div>
+
+          <div class="section">
+            <div class="row">
+              <div>
+                <label for="quickDryRun" class="title">Mode Uji Coba</label>
+                <p class="desc">Isi form di Facebook tanpa mengirimnya.</p>
+              </div>
+              <input type="checkbox" id="quickDryRun" class="toggle-switch" />
             </div>
           </div>
 
-          <label id="dropZone" class="dropzone" for="imageInput">
-            <input id="imageInput" type="file" accept="image/*" multiple hidden />
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-              <circle cx="8.5" cy="8.5" r="1.5" />
-              <polyline points="21 15 16 10 5 21" />
-            </svg>
-            <span class="dropzone-title">Klik atau seret gambar ke sini</span>
-            <span class="dropzone-sub">Bisa pilih banyak foto sekaligus (JPG, PNG, WebP)</span>
-          </label>
-
-          <div id="imageGrid" class="image-grid hidden"></div>
-        </div>
-
-        <!-- Quick Run Summary -->
-        <div class="card summary-card">
-          <div class="summary-row">
-            <label for="composeProfileSelect" class="summary-key">Profil Grup</label>
-            <select id="composeProfileSelect" class="select-input select-compact">
-              <option value="">Pilihan manual</option>
-            </select>
-          </div>
-          <div class="summary-row">
-            <span class="summary-key">Target Grup</span>
-            <button type="button" id="btnGoGroups" class="summary-val-link tabular">
-              <span id="selectedGroupsSummary">0 grup terpilih</span> &rarr;
-            </button>
-          </div>
-          <div class="summary-row">
-            <span class="summary-key">Jeda Antar Grup</span>
-            <span id="delaySummary" class="summary-val tabular">20–45 detik</span>
-          </div>
-          <div class="summary-row">
-            <span class="summary-key">Estimasi Selesai</span>
-            <span id="preLaunchEtaSummary" class="summary-val eta-accent tabular">—</span>
-          </div>
-          <div class="summary-row">
-            <label for="quickDryRun" class="summary-key cursor-pointer">Mode Uji Coba (isi tanpa kirim)</label>
-            <input type="checkbox" id="quickDryRun" class="toggle-switch" />
-          </div>
+          <dl class="section kv tabular">
+            <dt>Jeda antar grup</dt>
+            <dd id="delaySummary">2–5 mnt</dd>
+            <dt>Terkirim hari ini</dt>
+            <dd id="dailySummary">0 / 20</dd>
+            <dt>Perkiraan waktu</dt>
+            <dd id="preLaunchEtaSummary">—</dd>
+          </dl>
         </div>
       </section>
 
-      <!-- TAB 2: GROUPS -->
+      <!-- TAB 2: GRUP -->
       <section id="tab-groups" class="tab-panel">
-        <div class="action-grid">
-          <button id="btnScanGroups" class="btn btn-primary" type="button">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="11" cy="11" r="8" />
-              <line x1="21" y1="21" x2="16.65" y2="16.65" />
-            </svg>
-            Scan Grup FB Saya
-          </button>
-          <button id="btnToggleAddDrawer" class="btn btn-secondary" type="button">
-            + Tambah / Import
-          </button>
+        <div class="btn-pair">
+          <button id="btnScanGroups" class="btn btn-primary" type="button"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8" /><path d="M21 21l-4.35-4.35" /></svg> Scan Grup Saya</button>
+          <button id="btnToggleAddDrawer" class="btn btn-secondary" type="button">+ Tambah / Import</button>
         </div>
 
-        <!-- Collapsible Bulk Add Drawer -->
         <div id="addGroupDrawer" class="card hidden">
-          <div class="card-header">
-            <span class="card-label">Tambah Banyak URL Grup</span>
-            <button id="btnCloseAddDrawer" class="btn-link" type="button">Tutup</button>
+          <div class="section">
+            <div class="row">
+              <label for="bulkGroupInput" class="title">Tambah Link Grup</label>
+              <button id="btnCloseAddDrawer" class="btn-link" type="button">Tutup</button>
+            </div>
+            <textarea id="bulkGroupInput" class="textarea-input" rows="4" placeholder="https://www.facebook.com/groups/1234567890&#10;Jual Beli Jakarta | https://www.facebook.com/groups/jbjakarta"></textarea>
+            <p class="desc">Satu link per baris. Nama grup boleh ditulis di depan, dipisah tanda |.</p>
+            <button id="btnImportBulk" class="btn btn-primary" type="button">Simpan ke Daftar</button>
           </div>
-          <p class="helper-text">
-            Tempel 1 link grup per baris. Format opsional: <code>Nama Grup | https://facebook.com/groups/...</code>
-          </p>
-          <textarea
-            id="bulkGroupInput"
-            class="textarea-input"
-            rows="4"
-            placeholder="https://www.facebook.com/groups/1234567890&#10;Jual Beli Jakarta | https://www.facebook.com/groups/jbjakarta"
-          ></textarea>
-          <div class="drawer-actions">
-            <button id="btnImportBulk" class="btn btn-primary btn-sm" type="button">Simpan ke Daftar</button>
-            <div class="drawer-io">
-              <button id="btnExportJson" class="btn btn-secondary btn-xs" type="button">Export JSON</button>
-              <label class="btn btn-secondary btn-xs cursor-pointer">
-                Import JSON
-                <input id="importJsonInput" type="file" accept=".json,application/json" hidden />
+          <div class="section">
+            <div class="row">
+              <span class="meta-text">Daftar grup &amp; profil (JSON)</span>
+              <div class="row-start">
+                <button id="btnExportJson" class="btn btn-secondary btn-sm" type="button">Export</button>
+                <label class="btn btn-secondary btn-sm">
+                  Import
+                  <input id="importJsonInput" type="file" accept=".json,application/json" hidden />
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section">
+            <div class="row">
+              <label for="groupProfileSelect" class="title">Profil Grup</label>
+              <button id="btnToggleProfileSave" class="btn-link" type="button" title="Simpan grup yang dicentang sebagai profil baru">+ Simpan pilihan</button>
+            </div>
+            <div class="row-start">
+              <select id="groupProfileSelect" class="select-input"></select>
+              <button id="btnUpdateProfile" class="btn btn-secondary hidden" type="button" title="Simpan centang grup saat ini ke profil ini">Perbarui</button>
+              <button id="btnDeleteProfile" class="icon-btn is-danger hidden" type="button" title="Hapus profil ini" aria-label="Hapus profil ini"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6M14 11v6M9 6V4h6v2" /></svg></button>
+            </div>
+            <div id="saveProfileForm" class="row-start hidden">
+              <input id="newProfileNameInput" type="text" class="text-input" placeholder="Nama profil" aria-label="Nama profil baru" maxlength="60" />
+              <button id="btnConfirmSaveProfile" class="btn btn-primary" type="button">Simpan</button>
+              <button id="btnCancelSaveProfile" class="btn btn-secondary" type="button">Batal</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section">
+            <div class="row">
+              <span class="title">Daftar Grup</span>
+              <span id="groupSelectionInfo" class="meta-text tabular">0 / 0 dipilih</span>
+            </div>
+            <div id="groupTools" class="section-body">
+              <input id="groupSearch" type="search" class="text-input" placeholder="Cari grup" aria-label="Cari grup" />
+              <div class="row">
+                <div class="selection-actions">
+                  <button id="btnSelectAll" class="btn-link" type="button">Pilih semua</button>
+                  <button id="btnSelectNone" class="btn-link" type="button">Kosongkan</button>
+                  <button id="btnSelectFailed" class="btn-link" type="button">Pilih yang gagal</button>
+                </div>
+                <button id="btnDeleteAllGroups" class="icon-btn is-danger" type="button" title="Hapus semua grup dari daftar" aria-label="Hapus semua grup dari daftar"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6M14 11v6M9 6V4h6v2" /></svg></button>
+              </div>
+            </div>
+          </div>
+          <div id="groupList" class="group-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: ANTREAN -->
+      <section id="tab-activity" class="tab-panel">
+        <div id="activityStatsCard" class="card stats-grid hidden">
+          <div class="stat-tile">
+            <span id="statOk" class="stat-value text-green tabular">0</span>
+            <span class="stat-label">Terkirim</span>
+          </div>
+          <div class="stat-tile">
+            <span id="statWarn" class="stat-value text-amber tabular">0</span>
+            <span class="stat-label">Tertunda</span>
+          </div>
+          <div class="stat-tile">
+            <span id="statErr" class="stat-value text-red tabular">0</span>
+            <span class="stat-label">Gagal</span>
+          </div>
+          <div class="stat-tile stat-tile-eta">
+            <span id="statEtaVal" class="stat-value tabular">—</span>
+            <span id="statEtaLabel" class="stat-label">Durasi</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section">
+            <div class="row">
+              <span class="title">Antrean Posting</span>
+              <button id="btnRetryFailed" class="btn btn-secondary btn-sm hidden" type="button">Ulangi yang gagal</button>
+            </div>
+          </div>
+          <div id="queueList" class="queue-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="section">
+            <div class="row">
+              <span class="title">Log Aktivitas</span>
+              <button id="btnClearLogs" class="btn-link" type="button">Bersihkan</button>
+            </div>
+          </div>
+          <div id="logList" class="log-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: ATUR -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="card">
+          <div class="section">
+            <div>
+              <span class="title">Jeda Antar Grup</span>
+              <p class="desc">Makin panjang jedanya, makin kecil risiko akun dibatasi.</p>
+            </div>
+            <div class="segmented">
+              <button type="button" class="preset-btn" data-min="300" data-max="600">Santai <small>5–10 mnt</small></button>
+              <button type="button" class="preset-btn" data-min="120" data-max="300">Standar <small>2–5 mnt</small></button>
+              <button type="button" class="preset-btn" data-min="60" data-max="180">Cepat <small>1–3 mnt</small></button>
+            </div>
+            <div class="field-grid">
+              <label class="field">
+                <span class="field-label">Minimal (detik)</span>
+                <input id="minDelayInput" type="number" min="5" max="3600" class="text-input tabular" value="120" />
+              </label>
+              <label class="field">
+                <span class="field-label">Maksimal (detik)</span>
+                <input id="maxDelayInput" type="number" min="5" max="3600" class="text-input tabular" value="300" />
+              </label>
+            </div>
+          </div>
+          <div class="section">
+            <div class="row">
+              <div>
+                <label for="enableDailyLimit" class="title">Batas Harian (opsional)</label>
+                <p class="desc">Jeda antrean setelah sejumlah postingan dalam sehari.</p>
+              </div>
+              <input type="checkbox" id="enableDailyLimit" class="toggle-switch" />
+            </div>
+            <div id="dailyLimitRow" class="row hidden">
+              <label for="dailyLimitInput" class="meta-text">Maksimal postingan per hari</label>
+              <input id="dailyLimitInput" type="number" min="1" max="500" class="text-input input-narrow tabular" value="20" />
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section">
+            <div class="row">
+              <div>
+                <label for="settingDedicatedWindow" class="title">Jendela Khusus</label>
+                <p class="desc">Posting di jendela Chrome terpisah agar lebih stabil. Disarankan.</p>
+              </div>
+              <input type="checkbox" id="settingDedicatedWindow" class="toggle-switch" checked />
+            </div>
+          </div>
+          <div class="section">
+            <div class="row">
+              <div>
+                <label for="settingPauseOnError" class="title">Jeda Saat Ada Error</label>
+                <p class="desc">Jeda antrean jika satu grup gagal diposting.</p>
+              </div>
+              <input type="checkbox" id="settingPauseOnError" class="toggle-switch" />
+            </div>
+          </div>
+          <div class="section">
+            <div class="row">
+              <div>
+                <label for="settingAutoCloseTab" class="title">Tutup Tab Setelah Selesai</label>
+                <p class="desc">Tutup tab kerja Facebook saat antrean selesai.</p>
+              </div>
+              <input type="checkbox" id="settingAutoCloseTab" class="toggle-switch" />
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section">
+            <div>
+              <span class="title">Backup &amp; Pindah Laptop</span>
+              <p class="desc">Semua pengaturan, teks, foto, grup, dan preset dalam satu file.</p>
+            </div>
+            <div class="btn-pair">
+              <button id="btnExportFullBackup" class="btn btn-secondary" type="button">Export Backup</button>
+              <label class="btn btn-secondary">
+                Restore Backup
+                <input id="importFullBackupInput" type="file" accept=".json,application/json" hidden />
               </label>
             </div>
           </div>
         </div>
 
-        <!-- Saved Group Profiles -->
-        <div class="card profile-card">
-          <div class="card-header">
-            <span class="card-label">Profil Grup Tersimpan</span>
-            <button id="btnToggleProfileSave" class="btn-link" type="button">+ Simpan Pilihan</button>
-          </div>
-          <div class="profile-row">
-            <select id="groupProfileSelect" class="select-input">
-              <option value="">-- Pilih profil grup --</option>
-            </select>
-            <button
-              id="btnUpdateProfile"
-              class="btn btn-secondary btn-xs hidden"
-              type="button"
-              title="Simpan perubahan centang grup saat ini ke profil yang dipilih"
-            >
-              Update
-            </button>
-            <button
-              id="btnDeleteProfile"
-              class="icon-btn"
-              type="button"
-              title="Hapus profil terpilih"
-              aria-label="Hapus profil grup"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="3 6 5 6 21 6" />
-                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                <path d="M10 11v6" />
-                <path d="M14 11v6" />
-              </svg>
-            </button>
-          </div>
-          <div id="saveProfileForm" class="inline-form hidden">
-            <input
-              id="newProfileNameInput"
-              type="text"
-              class="text-input"
-              placeholder="Nama profil (mis. Jual Beli Jakarta)"
-              maxlength="60"
-            />
-            <button id="btnConfirmSaveProfile" class="btn btn-primary btn-sm" type="button">Simpan</button>
-            <button id="btnCancelSaveProfile" class="btn btn-secondary btn-sm" type="button">Batal</button>
-          </div>
-        </div>
-
-        <!-- Search & Bulk Selection Bar -->
-        <div class="card group-controls">
-          <input
-            id="groupSearch"
-            type="search"
-            class="text-input"
-            placeholder="Cari nama atau link grup..."
-          />
-          <div class="selection-bar">
-            <span id="groupSelectionInfo" class="meta-text tabular">0 / 0 dipilih</span>
-            <div class="selection-actions">
-              <button id="btnSelectAll" class="btn-link" type="button">Pilih Semua</button>
-              <button id="btnSelectNone" class="btn-link" type="button">Batal</button>
-              <button id="btnSelectFailed" class="btn-link text-amber" type="button">Pilih Gagal</button>
-              <button id="btnDeleteAllGroups" class="btn-link text-rose" type="button">Hapus Semua</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Groups List -->
-        <div id="groupList" class="group-list"></div>
-      </section>
-
-      <!-- TAB 3: ACTIVITY & QUEUE -->
-      <section id="tab-activity" class="tab-panel">
-        <div id="activityStatsCard" class="stats-grid hidden">
-          <div class="stat-tile">
-            <span class="stat-label">Terkirim</span>
-            <span id="statOk" class="stat-value text-emerald tabular">0</span>
-          </div>
-          <div class="stat-tile">
-            <span class="stat-label">Admin/Cek</span>
-            <span id="statWarn" class="stat-value text-amber tabular">0</span>
-          </div>
-          <div class="stat-tile">
-            <span class="stat-label">Gagal</span>
-            <span id="statErr" class="stat-value text-rose tabular">0</span>
-          </div>
-          <div class="stat-tile stat-tile-eta">
-            <span id="statEtaLabel" class="stat-label">Estimasi</span>
-            <span id="statEtaVal" class="stat-value tabular">—</span>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <span class="card-label">Antrean Posting</span>
-            <button id="btnRetryFailed" class="btn-link text-amber hidden" type="button">Ulangi Grup Gagal</button>
-          </div>
-          <div id="queueList" class="queue-list">
-            <div class="empty-state">Belum ada antrean aktif. Pilih grup lalu klik tombol Posting di tab Tulis.</div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <span class="card-label">Log Aktivitas</span>
-            <button id="btnClearLogs" class="btn-link" type="button">Bersihkan</button>
-          </div>
-          <div id="logList" class="log-list">
-            <div class="empty-state">Belum ada catatan aktivitas.</div>
-          </div>
-        </div>
-      </section>
-
-      <!-- TAB 4: SETTINGS -->
-      <section id="tab-settings" class="tab-panel">
-        <div class="card">
-          <div class="card-header">
-            <span class="card-label">Jeda Aman Antar Grup</span>
-          </div>
-          <p class="helper-text">
-            Gunakan jeda acak agar perilaku posting terlihat alami dan mengurangi risiko pembatasan spam Facebook.
-          </p>
-
-          <div class="preset-row">
-            <button type="button" class="chip preset-btn" data-min="45" data-max="90">Santai (45–90d)</button>
-            <button type="button" class="chip preset-btn" data-min="20" data-max="45">Standar (20–45d)</button>
-            <button type="button" class="chip preset-btn" data-min="10" data-max="20">Cepat (10–20d)</button>
-          </div>
-
-          <div class="delay-grid">
-            <label class="field">
-              <span class="field-label">Minimal (detik)</span>
-              <input id="minDelayInput" type="number" min="5" max="600" class="text-input tabular" value="20" />
-            </label>
-            <label class="field">
-              <span class="field-label">Maksimal (detik)</span>
-              <input id="maxDelayInput" type="number" min="5" max="900" class="text-input tabular" value="45" />
-            </label>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <span class="card-label">Opsi Eksekusi</span>
-          </div>
-
-          <div class="setting-toggle-row">
-            <div>
-              <div class="setting-title">Window Khusus Worker (Disarankan)</div>
-              <div class="setting-desc">Jalankan posting di 1 jendela Chrome terpisah &amp; cegah tab tidur agar stabil saat banyak window terbuka.</div>
-            </div>
-            <input type="checkbox" id="settingDedicatedWindow" class="toggle-switch" checked />
-          </div>
-
-          <div class="setting-toggle-row">
-            <div>
-              <div class="setting-title">Mode Uji Coba (Dry Run)</div>
-              <div class="setting-desc">Mengisi teks dan gambar di grup tanpa menekan tombol Posting.</div>
-            </div>
-            <input type="checkbox" id="settingDryRun" class="toggle-switch" />
-          </div>
-
-          <div class="setting-toggle-row">
-            <div>
-              <div class="setting-title">Jeda Saat Ada Error</div>
-              <div class="setting-desc">Hentikan sementara antrean jika satu grup gagal diposting.</div>
-            </div>
-            <input type="checkbox" id="settingPauseOnError" class="toggle-switch" />
-          </div>
-
-          <div class="setting-toggle-row">
-            <div>
-              <div class="setting-title">Tutup Tab Setelah Selesai</div>
-              <div class="setting-desc">Otomatis menutup tab kerja Facebook saat semua grup selesai.</div>
-            </div>
-            <input type="checkbox" id="settingAutoCloseTab" class="toggle-switch" />
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <span class="card-label">Backup &amp; Pindah Laptop</span>
-          </div>
-          <p class="helper-text">
-            Simpan <strong>semua data sekaligus</strong> (pengaturan, teks postingan, komentar pertama, foto/gambar, daftar grup, profil grup, &amp; kampanye) ke 1 file <code>.json</code> untuk dipulihkan di laptop lain.
-          </p>
-          <div class="action-grid">
-            <button id="btnExportFullBackup" class="btn btn-primary btn-sm" type="button">
-              Export Backup Lengkap
-            </button>
-            <label class="btn btn-secondary btn-sm cursor-pointer">
-              Restore Backup
-              <input id="importFullBackupInput" type="file" accept=".json,application/json" hidden />
-            </label>
-          </div>
-        </div>
-
-        <div class="card notice-card">
-          <div class="notice-title">Panduan Keamanan Akun</div>
-          <ul class="notice-list">
-            <li>Selalu gunakan <strong>Spintax</strong> agar teks antar grup tidak identik 100%.</li>
-            <li>Hindari posting ke puluhan grup sekaligus dalam waktu singkat (disarankan jeda minimal 20–45 detik).</li>
-            <li>Biarkan jendela worker tetap terbuka (jangan di-minimize <code>-</code>) agar Chrome tidak membekukan halaman Facebook; Anda tetap bebas bekerja di jendela lain.</li>
-            <li>Jika Facebook menampilkan login ulang atau verifikasi keamanan (Checkpoint), antrean otomatis <strong>dijeda</strong> agar Anda bisa menyelesaikannya secara manual.</li>
+        <details class="card guide">
+          <summary>Panduan Keamanan Akun</summary>
+          <ul>
+            <li>Pakai variasi kata (Spintax) agar teks tiap grup tidak sama persis.</li>
+            <li>Gunakan jeda 2–5 menit dan maksimal sekitar 20 postingan per hari.</li>
+            <li>Posting hanya di grup yang mengizinkan promosi, dan beri jarak beberapa hari untuk grup yang sama.</li>
+            <li>Jangan minimize jendela kerja, karena Chrome bisa membekukan halaman Facebook. Anda tetap bebas bekerja di jendela lain.</li>
+            <li>Jika Facebook meminta login ulang atau verifikasi, antrean dijeda. Selesaikan dulu, lalu klik Lanjutkan.</li>
+            <li>Facebook melarang otomatisasi tanpa izin, jadi risikonya tidak pernah nol.</li>
           </ul>
-        </div>
+        </details>
       </section>
     </main>
 
-    <!-- Sticky 1-Click Primary Footer -->
     <footer class="footer-bar">
       <button id="btnLaunchPost" class="btn btn-primary btn-launch" type="button">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M22 2L11 13" />
-          <path d="M22 2L15 22L11 13L2 9L22 2Z" />
-        </svg>
-        <span id="btnLaunchLabel">Posting ke 0 Grup (1 Klik)</span>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13" /><path d="M22 2L15 22L11 13L2 9L22 2Z" /></svg>
+        <span id="btnLaunchLabel">Posting</span>
       </button>
     </footer>
   </div>
